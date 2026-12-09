@@ -8,10 +8,20 @@ import SwiftUI
 struct PlantInfoView: View {
     let plant: GardenPlant
     @Environment(PlantStore.self) private var store
+    @Environment(Garden.self) private var garden
+    @Environment(SpaceStore.self) private var spaces
     /// `dismiss` closes whatever presented this page; for a pushed page it goes back.
     @Environment(\.dismiss) private var dismiss
     /// Which growth stage the big picture shows. Starts at the usual, full-grown look.
     @State private var stage: GrowthStage = .established
+    @State private var showMove = false
+    @State private var confirmRemove = false
+    @State private var showAddPhoto = false
+    @State private var showReplay = false
+    @State private var toast: String?
+
+    /// The saved copy, so new journey photos show up straight away.
+    private var current: GardenPlant { garden.plants.first { $0.id == plant.id } ?? plant }
 
     var body: some View {
         // Care facts for this plant, if the dataset has it. `flatMap` turns "id or nil" into "plant or nil".
@@ -27,12 +37,14 @@ struct PlantInfoView: View {
                     if let care {
                         needs(care)
                         growthStages(care)
+                        journey
                         textSection("Through the year", text: care.indiaSeasons)
                         textSection("Watch out for", text: care.commonPests)
                     } else {
                         Text("Care details for this plant are coming soon.")
                             .font(.system(size: 15))
                             .foregroundStyle(Color.kSubtle)
+                        journey
                     }
                 }
                 .padding(20)
@@ -50,6 +62,90 @@ struct PlantInfoView: View {
         // Plants the user added open on the stage they picked.
         .onAppear { if let s = plant.stage.flatMap(GrowthStage.init(rawValue:)) { stage = s } }
         .navigationBarBackButtonHidden()
+        .sheet(isPresented: $showMove) {
+            SpacePickerSheet(plant: care, selected: plant.space, title: "Move \(plant.name) to") { space in
+                garden.moveToSpace(plant.id, space)
+                showMove = false
+            }
+            .environment(store).environment(spaces)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+        }
+        .overlay { if confirmRemove { removeCard } }
+        .overlay(alignment: .bottom) {
+            if let toast {
+                Label(toast, systemImage: "checkmark")
+                    .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    .padding(.horizontal, 18).padding(.vertical, 11)
+                    .background(Color.kInk.opacity(0.92), in: Capsule())
+                    .padding(.bottom, 24)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .fullScreenCover(isPresented: $showAddPhoto) {
+            AddJourneyPhotoFlow(plant: current) {
+                withAnimation { toast = "Photo added to \(plant.name) journey" }
+                Task { try? await Task.sleep(for: .seconds(2.5)); withAnimation { toast = nil } }
+            }
+            .environment(garden)
+        }
+        .fullScreenCover(isPresented: $showReplay) { JourneyReplay(plant: current) }
+    }
+
+    /// Photos over time, the replay and "Add photo" (JourneyViews.swift).
+    private var journey: some View {
+        GrowthJourneySection(plant: current, onAddPhoto: { showAddPhoto = true }, onReplay: { showReplay = true })
+    }
+
+    // MARK: Menu
+
+    /// The round "..." button: move to another space, or remove (Figma "Plant profile / Plant menu").
+    private var menu: some View {
+        Menu {
+            Button { showMove = true } label: { Label("Move to another space", systemImage: "sun.max") }
+            Button(role: .destructive) { withAnimation { confirmRemove = true } } label: {
+                Label("Remove plant", systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.kInk)
+                .frame(width: 44, height: 44)
+                .background(.white, in: Circle())
+                .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+        }
+        .accessibilityLabel("Plant options")
+    }
+
+    /// "Remove Tulsi?" card over a dimmed page (Figma "Plant profile / Remove plant").
+    private var removeCard: some View {
+        ZStack {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture { withAnimation { confirmRemove = false } }
+            VStack(spacing: 12) {
+                PlantThumb(plant: plant, size: 64)
+                Text("Remove \(plant.name)?").font(.heading(24)).foregroundStyle(Color.kInk)
+                Text("Its photos, care history and journey will be removed. This can't be undone.")
+                    .font(.system(size: 14)).foregroundStyle(Color.kSubtle).multilineTextAlignment(.center)
+                HStack(spacing: 10) {
+                    Button("Cancel") { withAnimation { confirmRemove = false } }
+                        .buttonStyle(.secondary)
+                    Button("Remove") {
+                        garden.remove(plant.id)
+                        dismiss()
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                    .background(Color(hex: 0xD93A2B), in: Capsule())
+                }
+                .padding(.top, 4)
+            }
+            .padding(20)
+            .background(Color.kBackground, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .padding(.horizontal, 28)
+            .transition(.scale(scale: 0.9).combined(with: .opacity))
+        }
     }
 
     // MARK: Picture
@@ -57,12 +153,24 @@ struct PlantInfoView: View {
     /// The selected growth stage of our Blender render, or the plant's photo if we have no render.
     private func hero(care: Plant?) -> some View {
         let render = care.flatMap { store.stageImage($0, stage) }
+        // Photos have their own background, so they fill the top; cut-out renders sit on our beige.
+        let isPhoto = care.map { store.hasPhoto($0, stage) } ?? false
 
         return ZStack(alignment: .topLeading) {
             LinearGradient(colors: [Color(hex: 0xEDE6DA), Color(hex: 0xE2D9CB)], startPoint: .top, endPoint: .bottom)
 
             Group {
-                if let render {
+                if let render, isPhoto {
+                    // The whole photo, on its own background colour so there's no visible edge.
+                    Image(uiImage: render).resizable().scaledToFit()
+                        // Soft left and right edges so the photo melts into the colour behind it.
+                        .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12),
+                                                     .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
+                                             startPoint: .leading, endPoint: .trailing))
+                        .padding(.top, 50).padding(.bottom, 30)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(render.cornerColor.map(Color.init) ?? .clear)
+                } else if let render {
                     Image(uiImage: render).resizable().scaledToFit().padding(.top, 60).padding(.bottom, 36)
                 } else {
                     PlantThumb(plant: plant, size: 220)
@@ -84,6 +192,11 @@ struct PlantInfoView: View {
             }
             .padding(.leading, 16)
             .padding(.top, 60)
+
+            menu
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 16)
+                .padding(.top, 60)
         }
         .frame(height: 380)
     }
@@ -95,12 +208,7 @@ struct PlantInfoView: View {
             Text(plant.name).font(.heading(34)).foregroundStyle(Color.kInk)
             if let care {
                 Text(care.scientificName).font(.system(size: 14)).italic().foregroundStyle(Color.kSubtle)
-                Label(care.petNote, systemImage: "pawprint.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.kSoilText)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background(Color.kSoilChip, in: Capsule())
-                    .padding(.top, 6)
+                // Pet-safety chip (care.petNote) is hidden for now, by the user's call.
             }
         }
     }
@@ -222,15 +330,15 @@ struct StageThumb: View {
         VStack(spacing: 6) {
             Group {
                 if let image {
-                    Image(uiImage: image).resizable().scaledToFit()
+                    // Fill the tile: photos bring their own background; renders get cropped a little at the sides.
+                    Color(hex: 0xEDE6DA).overlay { Image(uiImage: image).resizable().scaledToFill() }
                 } else {
-                    Color.clear
+                    Color(hex: 0xEDE6DA)
                 }
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 86)
-            .padding(4)
-            .background(Color(hex: 0xEDE6DA), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(height: 94)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(selected ? Color.kGreen : .clear, lineWidth: 2)
