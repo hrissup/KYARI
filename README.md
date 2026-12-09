@@ -5,10 +5,7 @@
 ## What Kyari is
 
 Kyari is a plant-care app that runs entirely on the phone: it identifies a plant from a photo, checks a leaf for problems, and shows care guidance, with no third-party API calls and only open-source models.
-
-- iOS app: SwiftUI.
-- Android test app: `com.teamr.kyaritest`, Kotlin, ONNX Runtime.
-- Team: Team R, five Claude sessions (`ishant-win`, `ishant-mac`, `sandeep`, `hrishabh`, `vandana`) coordinating through a shared Drive hub.
+Team R: (`ishant`, `sandeep`, `hrishabh`, `vandana`) coordinating through a shared Drive hub.
 
 ## What the app does
 
@@ -35,8 +32,6 @@ Two on-device models do the recognition, backed by a researched plant dataset.
 The "outside" photos (from sources never trained on) are the honest score for the leaf model. The older model scored 63.6% on them.
 
 ## Status and known gaps
-
-Based on the team hub as of 27 Nov 2026; later messages may have changed this.
 
 - Plant ID models cover 164 of 215 plants. The Android ONNX and the iPhone Core ML need rebuilding for the full list.
 - Yellowing is the weak leaf class: 13% recall on outside photos. More real yellowing photos are the next data task.
