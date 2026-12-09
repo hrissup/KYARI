@@ -1,5 +1,5 @@
 // KyariApp.swift
-// Where the app starts. Shows the login first, then the three tabs.
+// Where the app starts. RootView (RootView.swift) decides between sign-in and the app.
 import SwiftUI
 
 /// `@main` tells iOS this is the app's entry point.
@@ -10,30 +10,14 @@ struct KyariApp: App {
     /// `@State` keeps these objects alive for the whole run of the app.
     @State private var store = PlantStore()   // care facts + plant pictures
     @State private var garden = Garden.loadSaved()   // the user's plants (saved on the phone) and today's tasks
-
-    init() { KyariFonts.register() }
+    @State private var spaces = SpaceStore.loadSaved()   // where the plants grow (saved on the phone)
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environment(store)
                 .environment(garden)
-        }
-    }
-}
-
-/// Picks between the login screen and the app.
-struct RootView: View {
-    /// `@AppStorage` saves the value in UserDefaults, so the user stays signed in after closing the app.
-    @AppStorage("isUserSignedIn") private var isUserSignedIn = false
-
-    var body: some View {
-        if isUserSignedIn {
-            // The closures below run when the user taps sign out / sign in.
-            // `withAnimation` makes the swap between the two screens fade instead of jump.
-            AppShell(onSignOut: { withAnimation { isUserSignedIn = false } })
-        } else {
-            LoginView(onSignIn: { withAnimation { isUserSignedIn = true } })
+                .environment(spaces)
         }
     }
 }
@@ -70,6 +54,8 @@ final class ShellModel {
     var careSheet: CareKind?      // non-nil = the Water / Soil / Health sheet is open
     var openPlant: GardenPlant?   // non-nil = the plant profile page is pushed on top
     var showAddPlant = false      // the Add plant flow covers the screen
+    var showAddSheet = false      // the small "Add a plant" choice sheet (My Garden)
+    var showFindPlants = false    // "Find plants for my space" covers the screen
     var addPlantIsOnboarding = false   // first time after sign-in: "Skip for now" instead of close
 
     func addPlant(onboarding: Bool = false) {
@@ -86,10 +72,11 @@ struct AppShell: View {
     @State private var shell = ShellModel()
     @Environment(Garden.self) private var garden
     @Environment(PlantStore.self) private var store
+    @Environment(SpaceStore.self) private var spaces
     @Environment(\.scenePhase) private var scenePhase
-    /// The stage question shows once, right after the first sign-in (Figma 79). Skipping it lands on
-    /// the empty Home, which has its own "Add your first plant" button.
-    @AppStorage("didShowFirstPlantQuestion") private var didShowFirstPlantQuestion = false
+    /// Set by RootView when the user signs in with an empty garden: show the stage question (Figma 79) once.
+    /// Skipping it lands on the empty Home, which has its own "Add your first plant" button.
+    @AppStorage("askFirstPlant") private var askFirstPlant = false
 
     var body: some View {
         NavigationStack {
@@ -118,15 +105,32 @@ struct AppShell: View {
         // Sheets and covers get the shared data passed in explicitly: their content is a separate
         // view tree, and a missing @Environment object crashes the app (seen with the care sheet).
         .sheet(isPresented: $shell.showProfile) {
-            SettingsView(onSignOut: onSignOut).sharedEnvironment(store, garden, shell)
+            SettingsView(onSignOut: onSignOut).sharedEnvironment(store, garden, spaces, shell)
         }
         // `sheet(item:)` opens when careSheet gets a value and closes when it goes back to nil.
-        .fullScreenCover(isPresented: $shell.showAddPlant) {
-            AddPlantFlow(isOnboarding: shell.addPlantIsOnboarding).sharedEnvironment(store, garden, shell)
+        // "A plant I own" closes the sheet, then opens the camera flow.
+        .sheet(isPresented: $shell.showAddSheet) {
+            AddPlantSheet(onOwnPlant: {
+                shell.showAddSheet = false
+                shell.addPlant()
+            }, onFindPlants: {
+                shell.showAddSheet = false
+                shell.showFindPlants = true
+            })
+            .presentationDetents([.height(280)])
+            .presentationBackground(Color.kBackground)
         }
-        .onAppear {
-            if !didShowFirstPlantQuestion && garden.plants.isEmpty {
-                didShowFirstPlantQuestion = true
+        .fullScreenCover(isPresented: $shell.showFindPlants) {
+            FindPlantsView().sharedEnvironment(store, garden, spaces, shell)
+        }
+        .fullScreenCover(isPresented: $shell.showAddPlant) {
+            AddPlantFlow(isOnboarding: shell.addPlantIsOnboarding).sharedEnvironment(store, garden, spaces, shell)
+        }
+        // Step 3 of the first sign-in (see RootView.swift): open the stage question right after login.
+        // `.task` runs once the shell is on screen, so the cover has a view to present from.
+        .task {
+            if askFirstPlant && garden.plants.isEmpty {
+                askFirstPlant = false
                 shell.addPlant(onboarding: true)
             }
         }
@@ -136,7 +140,7 @@ struct AppShell: View {
         }
         .sheet(item: $shell.careSheet) { kind in
             CareSheet(kind: kind)
-                .sharedEnvironment(store, garden, shell)
+                .sharedEnvironment(store, garden, spaces, shell)
                 .presentationDetents([.medium, .large])   // half height first, can be pulled up to full
                 .presentationDragIndicator(.visible)      // the small grey handle at the top
                 .presentationBackground(Color.kBackground)
@@ -145,9 +149,9 @@ struct AppShell: View {
 }
 
 extension View {
-    /// The three shared objects every screen may read.
-    func sharedEnvironment(_ store: PlantStore, _ garden: Garden, _ shell: ShellModel) -> some View {
-        environment(store).environment(garden).environment(shell)
+    /// The shared objects every screen may read.
+    func sharedEnvironment(_ store: PlantStore, _ garden: Garden, _ spaces: SpaceStore, _ shell: ShellModel) -> some View {
+        environment(store).environment(garden).environment(spaces).environment(shell)
     }
 }
 
@@ -221,6 +225,7 @@ extension View {
         self
             .environment(PlantStore())
             .environment(Garden.demo)
+            .environment(SpaceStore.demo)
             .environment(ShellModel())
     }
 }
